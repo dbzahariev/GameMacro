@@ -18,12 +18,44 @@ public sealed class IronOreFinder : BaseUnityPlugin
     readonly List<Ore> ores = new List<Ore>();
     readonly List<MeshFilter> visible = new List<MeshFilter>();
     readonly Plane[] planes = new Plane[6];
-    bool distance, through;
+    bool finder, distance, through, shaderUnavailable;
     double next;
+    double showUntil;
+    bool f8Held;
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern short GetAsyncKeyState(int key);
     Material paint, erase;
     RenderTexture mask;
     CommandBuffer buffer;
     GUIStyle style;
+
+    Camera WorldCamera()
+    {
+        // EnterCamera assigns activeCamera from now_camera and disables the player view.
+        var manager = UplineCamera_Manager.Instance;
+        if (manager)
+        {
+            if (manager.now_camera)
+            {
+                var alternate = manager.now_camera.GetComponent<Camera>();
+                if (alternate && alternate.isActiveAndEnabled)
+                {
+                    return alternate;
+                }
+            }
+            if (manager.person_camera && manager.person_camera.isActiveAndEnabled)
+            {
+                return manager.person_camera;
+            }
+        }
+        // FirstPersonWalkView uses this reference even when the camera manager is unavailable.
+        var player = Person_Manager_Rigidbody.Instance;
+        if (player && player.camera_object && player.camera_object.isActiveAndEnabled)
+        {
+            return player.camera_object;
+        }
+        return null;
+    }
 
     void Awake()
     {
@@ -39,13 +71,28 @@ public sealed class IronOreFinder : BaseUnityPlugin
     void Update()
     {
         double now = Time.realtimeSinceStartupAsDouble;
-        if (now < next) return;
+        // Sample every frame, including while idle. Holding F8 must not extend the timer.
+        bool down = GetAsyncKeyState(0x77) < 0;
+        bool pressed = down && !f8Held && Application.isFocused;
+        f8Held = down;
+        bool expired = showUntil > 0 && now >= showUntil;
+        if (!pressed && !expired && now < next) return;
         next = now + 0.2;
         ores.Clear();
-        if (!File.Exists(Path.Combine(folder, "iron-ore-finder.enabled"))) { Release(); return; }
+        bool permanent = File.Exists(Path.Combine(folder, "iron-ore-permanent.enabled"));
+        if (permanent || expired) showUntil = 0;
+        if (!permanent && pressed) showUntil = now + 10;
+        finder = File.Exists(Path.Combine(folder, "iron-ore-finder.enabled"));
         distance = File.Exists(Path.Combine(folder, "iron-ore-distance.enabled"));
         through = File.Exists(Path.Combine(folder, "iron-ore-through.enabled"));
+        if (!permanent && showUntil == 0)
+        {
+            Release();
+            return;
+        }
         var pool = Objectpool_Manager.Instance;
+        if (!finder) Release();
+        if (!finder && !distance) return;
         if (!pool || pool.ore_active_list == null) return;
         foreach (var item in pool.ore_active_list)
         {
@@ -76,7 +123,7 @@ public sealed class IronOreFinder : BaseUnityPlugin
             if (!shader || !shader.isSupported)
             {
                 Logger.LogError("Internal-Colored shader unavailable");
-                enabled = false;
+                shaderUnavailable = true;
                 return false;
             }
             paint = MakePass(shader, BlendMode.One);
@@ -103,7 +150,8 @@ public sealed class IronOreFinder : BaseUnityPlugin
 
     void DrawParts(Matrix4x4 view, Matrix4x4 projection, Material pass)
     {
-        buffer.SetViewProjectionMatrices(view, GL.GetGPUProjectionMatrix(projection, true));
+        // Pass Unity's projection directly. Pre-flipping for the render target mirrors the GUI mask.
+        buffer.SetViewProjectionMatrices(view, projection);
         foreach (var part in visible)
         {
             Mesh mesh = part.sharedMesh;
@@ -116,8 +164,9 @@ public sealed class IronOreFinder : BaseUnityPlugin
     void OnGUI()
     {
         if (Event.current.type != EventType.Repaint || ores.Count == 0) return;
-        Camera cam = Camera.main;
-        if (!cam || !cam.isActiveAndEnabled || !Objectpool_Manager.Instance) return;
+        Camera cam = WorldCamera();
+        if (!cam || !cam.isActiveAndEnabled) return;
+        if (!Objectpool_Manager.Instance) return;
         Vector3 eye = cam.transform.position;
         GeometryUtility.CalculateFrustumPlanes(cam, planes);
         visible.Clear();
@@ -129,7 +178,8 @@ public sealed class IronOreFinder : BaseUnityPlugin
             {
                 if (!part || !part.gameObject.activeInHierarchy || !part.sharedMesh) continue;
                 var renderer = part.GetComponent<MeshRenderer>();
-                if (!renderer || !GeometryUtility.TestPlanesAABB(planes, renderer.bounds)) continue;
+                if (!renderer) continue;
+                if (!GeometryUtility.TestPlanesAABB(planes, renderer.bounds)) continue;
                 var bounds = renderer.bounds;
                 if (!InSight(eye, bounds.center, ore.rock.transform)) continue;
                 visible.Add(part);
@@ -137,7 +187,15 @@ public sealed class IronOreFinder : BaseUnityPlugin
                     ore.label = cam.WorldToScreenPoint(bounds.center + Vector3.up * bounds.extents.y);
             }
         }
-        if (visible.Count == 0 || !Prepare()) return;
+        if (visible.Count == 0) return;
+        if (finder) DrawOutlines(cam);
+        if (distance) DrawDistances(eye);
+    }
+
+    void DrawOutlines(Camera cam)
+    {
+        if (shaderUnavailable) return;
+        if (!Prepare()) return;
         // Draw shifted silhouettes into a private texture, then cut out the original shapes.
         buffer.Clear();
         buffer.SetRenderTarget(mask);
@@ -156,7 +214,10 @@ public sealed class IronOreFinder : BaseUnityPlugin
         GUI.color = Color.yellow;
         GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), mask);
         GUI.color = old;
-        if (!distance) return;
+    }
+
+    void DrawDistances(Vector3 eye)
+    {
         if (style == null)
         {
             style = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, fontSize = 15, fontStyle = FontStyle.Bold };
@@ -164,8 +225,10 @@ public sealed class IronOreFinder : BaseUnityPlugin
         }
         foreach (var ore in ores)
             if (ore.label.z > 0)
+            {
                 GUI.Label(new Rect(ore.label.x - 55, Screen.height - ore.label.y - 24, 110, 24),
                     Vector3.Distance(eye, ore.rock.transform.position).ToString("0.0") + " m", style);
+            }
     }
 
     void Release()

@@ -1020,7 +1020,7 @@ sealed class SettingsWindow : Form
         AddFlagSwitch(orders,orderProgressOption,"order-progress.disabled",0,1,4,500,true);
 
         digModGroups.Add(clay); digModGroups.Add(navigation); digModGroups.Add(teleport); digModGroups.Add(orders);
-        oxyGroup=NewTabGrid(4);
+        oxyGroup=NewTabGrid(5);
         oxyGroup.Dock=DockStyle.None;
         oxyGroup.MinimumSize=new Size(680,0);
         oxyGroup.Width=680;
@@ -1030,6 +1030,37 @@ sealed class SettingsWindow : Form
         AddFlagSwitch(oxyGroup,new ToggleSwitch("Жълт контур на желязната руда"),"iron-ore-finder.enabled",0,1,4,560);
         AddFlagSwitch(oxyGroup,new ToggleSwitch("Показвай разстоянието"),"iron-ore-distance.enabled",0,2,4,560);
         AddFlagSwitch(oxyGroup,new ToggleSwitch("Видимост през препятствия"),"iron-ore-through.enabled",0,3,4,560);
+        string permanentPath = Path.Combine(Path.GetDirectoryName(clayFlag), "iron-ore-permanent.enabled");
+        var temporary = new AccentRadio { Text = "Временно (F8 за 10 секунди)", AutoSize = true };
+        var permanent = new AccentRadio { Text = "Постоянно", AutoSize = true };
+        var modes = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        modes.Controls.Add(temporary);
+        modes.Controls.Add(permanent);
+        oxyGroup.Controls.Add(modes, 0, 4);
+        oxyGroup.SetColumnSpan(modes, 4);
+        permanent.Checked = File.Exists(permanentPath);
+        temporary.Checked = !permanent.Checked;
+        EventHandler saveMode = delegate
+        {
+            try
+            {
+                if (permanent.Checked)
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(permanentPath));
+                    File.WriteAllText(permanentPath, "");
+                }
+                else if (File.Exists(permanentPath)) File.Delete(permanentPath);
+                ShowSaved();
+                return;
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            permanent.Checked = File.Exists(permanentPath);
+            temporary.Checked = !permanent.Checked;
+            status.Text = "Режимът не може да се запази.";
+        };
+        temporary.Click += saveMode;
+        permanent.Click += saveMode;
         bwlGroup=NewTabGrid(8); bwlGroup.Dock=DockStyle.None; bwlGroup.MinimumSize=new Size(680,0); bwlGroup.Width=680;
         stacks[1].Controls.Add(bwlGroup);
         orderStack.SizeChanged += delegate { int w=orderStack.ClientSize.Width; if(w>0) { bwlGroup.MinimumSize=new Size(w,0); bwlGroup.MaximumSize=new Size(w,0); bwlGroup.Width=w; } };
